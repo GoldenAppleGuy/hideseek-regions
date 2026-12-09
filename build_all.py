@@ -32,7 +32,8 @@ def retried(action, what, tries=5):
             if attempt == tries or (isinstance(error, urllib.error.HTTPError) and error.code == 404):
                 raise
             wait = 30 * attempt
-            print(f"   {what}: {error}; retrying in {wait} s", flush=True)
+            # stderr: the plan's stdout is the job's output and must stay one line of JSON.
+            print(f"   {what}: {error}; retrying in {wait} s", file=sys.stderr, flush=True)
             time.sleep(wait)
 
 
@@ -186,7 +187,8 @@ def index(packs_dir, base_url):
         if name.endswith(".json") and name != "index.json":
             with open(os.path.join(packs_dir, name)) as f:
                 entry = json.load(f)
-            entry["url"] = f"{base_url.rstrip('/')}/{entry['region']}.hspack"
+            # Regions kept from an earlier release keep pointing at it.
+            entry.setdefault("url", f"{base_url.rstrip('/')}/{entry['region']}.hspack")
             entries.append(entry)
     with open(os.path.join(packs_dir, "index.json"), "w") as f:
         json.dump({"version": 2, "regions": entries}, f, indent=1)
