@@ -23,6 +23,10 @@ jobs:
       batches: ${{ steps.plan.outputs.batches }}
     steps:
       - uses: actions/checkout@v4
+      # The runner's own Python moved to 3.14, which shapely 2.0.7 has no wheel for.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - run: pip install shapely==2.0.7
       - id: plan
         run: |
@@ -51,7 +55,9 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
           pip install osmium==4.3.1 shapely==2.0.7
       - run: python build_all.py build out "${{ matrix.batch }}"
+      # Upload what built even if some regions in the batch failed.
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: packs-${{ strategy.job-index }}
           path: out/
@@ -64,6 +70,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           path: out

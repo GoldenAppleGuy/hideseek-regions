@@ -14,6 +14,8 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,9 +23,24 @@ INDEX = "https://download.geofabrik.de/index-v1.json"
 AGENT = {"User-Agent": "hideseek-regions (+https://github.com/GoldenAppleGuy/hideseek-regions)"}
 
 
+def retried(action, what, tries=5):
+    """Geofabrik sometimes answers 503 or stalls under load; wait and try again."""
+    for attempt in range(1, tries + 1):
+        try:
+            return action()
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+            if attempt == tries or (isinstance(error, urllib.error.HTTPError) and error.code == 404):
+                raise
+            wait = 30 * attempt
+            print(f"   {what}: {error}; retrying in {wait} s", flush=True)
+            time.sleep(wait)
+
+
 def get(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=120) as response:
-        return response.read()
+    def once():
+        with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=120) as response:
+            return response.read()
+    return retried(once, url)
 
 
 # Regions to build: these continents, or any region under these countries.
@@ -88,9 +105,11 @@ def regions():
 
 
 def size(url):
-    request = urllib.request.Request(url, method="HEAD", headers=AGENT)
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return int(response.headers.get("Content-Length", 0))
+    def once():
+        request = urllib.request.Request(url, method="HEAD", headers=AGENT)
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return int(response.headers.get("Content-Length", 0))
+    return retried(once, url)
 
 
 def plan(batches, only):
@@ -108,9 +127,11 @@ def plan(batches, only):
 
 
 def download(url, path):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=600) as response, \
-            open(path + ".part", "wb") as f:
-        shutil.copyfileobj(response, f, 1 << 20)
+    def once():
+        with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=600) as response, \
+                open(path + ".part", "wb") as f:
+            shutil.copyfileobj(response, f, 1 << 20)
+    retried(once, url)
     os.rename(path + ".part", path)
 
 
@@ -129,23 +150,34 @@ def build(out_dir, ids):
     cache = os.path.join(HERE, "cache")
     os.makedirs(cache, exist_ok=True)
     os.makedirs(out_dir, exist_ok=True)
+    failed = []
     for r in regions():
         if r["id"] not in wanted:
             continue
         print(f"== {r['id']}", flush=True)
-        pbf, filtered, poly = (os.path.join(cache, r["id"] + suffix) for suffix in (".osm.pbf", ".filtered.osm.pbf", ".poly"))
-        download(r["pbf"], pbf)
-        download(r["poly"], poly)
-        prefilter(pbf, filtered)
-        os.remove(pbf)
-        result = subprocess.run([sys.executable, os.path.join(HERE, "build_pack.py"), filtered, r["id"], r["name"], poly, out_dir],
-                                check=True, capture_output=True, text=True)
-        os.remove(filtered)
-        summary = json.loads(result.stdout.strip().splitlines()[-1])
-        print(json.dumps(summary)[:300], flush=True)
-        with open(os.path.join(out_dir, r["id"] + ".json"), "w") as f:
-            json.dump({"region": r["id"], "name": r["name"], "group": r["group"],
-                       "bytes": summary["bytes"], "built": summary["built"]}, f)
+        try:
+            build_one(r, cache, out_dir)
+        except Exception as error:  # One bad region shouldn't lose the rest of the batch.
+            print(f"!! {r['id']} failed: {error}", flush=True)
+            failed.append(r["id"])
+    if failed:
+        sys.exit(f"Failed: {', '.join(failed)}")
+
+
+def build_one(r, cache, out_dir):
+    pbf, filtered, poly = (os.path.join(cache, r["id"] + suffix) for suffix in (".osm.pbf", ".filtered.osm.pbf", ".poly"))
+    download(r["pbf"], pbf)
+    download(r["poly"], poly)
+    prefilter(pbf, filtered)
+    os.remove(pbf)
+    result = subprocess.run([sys.executable, os.path.join(HERE, "build_pack.py"), filtered, r["id"], r["name"], poly, out_dir],
+                            check=True, capture_output=True, text=True)
+    os.remove(filtered)
+    summary = json.loads(result.stdout.strip().splitlines()[-1])
+    print(json.dumps(summary)[:300], flush=True)
+    with open(os.path.join(out_dir, r["id"] + ".json"), "w") as f:
+        json.dump({"region": r["id"], "name": r["name"], "group": r["group"],
+                   "bytes": summary["bytes"], "built": summary["built"]}, f)
 
 
 def index(packs_dir, base_url):
