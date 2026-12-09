@@ -97,7 +97,7 @@ def categories_matching(kind, t):
     return found
 
 
-KEPT_TAGS = {"name", "ref", "route", "natural", "admin_level", "boundary", "iata", "railway", "station"}
+KEPT_TAGS = {"name", "ref", "route", "natural", "waterway", "admin_level", "boundary", "iata", "railway", "station"}
 
 
 def slim(tags):
@@ -188,7 +188,7 @@ class Elements:
         self.node_points = {}
         self.stations = {m: [] for m in ("rail", "tram", "bus", "ferry")}
         self.places = {}
-        self.lines = {"highSpeedRail": [], "coastline": [], "water": []}
+        self.lines = {"highSpeedRail": [], "coastline": [], "water": [], "waterway": []}
 
     def read(self, pbf):
         locations = osmium.index.create_map("flex_mem")
@@ -258,6 +258,9 @@ class Elements:
             self.lines["coastline"].append(self.line(w.id, t, points))
         if t.get("natural") == "water" and t.get("name"):
             self.lines["water"].append(self.line(w.id, t, points))
+        # Rivers and canals split land into landmasses, as the app's water query does.
+        if t.get("waterway") in ("river", "canal", "riverbank"):
+            self.lines["waterway"].append(self.line(w.id, t, points))
 
     @staticmethod
     def line(wid, t, points):
@@ -310,7 +313,8 @@ def main():
     second.read(pbf)
 
     lines = {"transitLine": [], "highSpeedRail": second.lines["highSpeedRail"],
-             "coastline": second.lines["coastline"], "water": second.lines["water"]}
+             "coastline": second.lines["coastline"], "water": second.lines["water"],
+             "waterway": second.lines["waterway"]}
     boundaries = []
     for rid, (purposes, t, members) in relations.items():
         if "transit" in purposes:
@@ -342,6 +346,8 @@ def main():
         "built": built,
         "attribution": "© OpenStreetMap contributors, ODbL 1.0",
         "coverage": json.dumps(read_poly(poly), separators=(",", ":")),
+        # Packs with rivers and canals, so landmass questions need no map server.
+        "waterways": "1",
     }, second.stations, second.places, lines, [b for b in boundaries if b["members"]])
 
     # The download is the database, raw-deflated; the app unpacks it once when installing.

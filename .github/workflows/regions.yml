@@ -2,7 +2,8 @@ name: Region packs
 
 # Rebuilds region packs for the whole world from fresh Geofabrik extracts once a month and
 # publishes them as a release. The app reads index.json from the latest release.
-# Run it by hand with "only" set to a few region IDs (such as us-washington) to test.
+# Run it by hand with "only" set to a few region IDs (such as us-washington) to rebuild
+# just those; every other region keeps its pack from the latest release.
 on:
   schedule:
     - cron: "17 6 3 * *"
@@ -81,6 +82,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: regions-${{ github.run_number }}
         run: |
+          # Regions that failed to build keep their pack from the latest release, so a
+          # failed download (or a test run with "only") doesn't drop them from the catalog.
+          PREV=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$PREV" ] && gh release download "$PREV" -p index.json -D prev; then
+            for region in $(jq -r '.regions[].region' prev/index.json); do
+              if [ ! -f "out/$region.hspack" ] && gh release download "$PREV" -p "$region.hspack" -D out; then
+                jq ".regions[] | select(.region == \"$region\") | del(.url)" prev/index.json > "out/$region.json"
+                echo "kept $region from $PREV"
+              fi
+            done
+          fi
           python3 build_all.py index out "https://github.com/${{ github.repository }}/releases/download/$TAG"
           gh release create "$TAG" --latest --title "Region packs $(date -u +%Y-%m-%d)" \
             --notes "Map data © OpenStreetMap contributors, ODbL 1.0. Built from Geofabrik extracts."

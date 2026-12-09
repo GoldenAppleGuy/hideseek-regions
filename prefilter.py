@@ -22,6 +22,7 @@ TAGS = [
     ("amenity", "library"), ("amenity", "embassy"),
     ("aeroway", "aerodrome"), ("office", "diplomatic"),
     ("natural", "peak"), ("natural", "coastline"), ("natural", "water"),
+    ("waterway", "river"), ("waterway", "canal"), ("waterway", "riverbank"),
     ("leisure", "park"), ("leisure", "golf_course"),
     ("tourism", "theme_park"), ("tourism", "zoo"), ("tourism", "aquarium"), ("tourism", "museum"),
     ("boundary", "administrative"),
