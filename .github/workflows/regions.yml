@@ -66,8 +66,8 @@ jobs:
 
   publish:
     needs: build
-    # Publish what built, even if a few regions failed.
-    if: ${{ !cancelled() }}
+    # Publish what built, even if a few regions failed, but never when nothing was built.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -82,23 +82,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: regions-${{ github.run_number }}
         run: |
-          # Regions that failed to build keep their pack from the latest release, so a
-          # failed download (or a test run with "only") doesn't drop them from the catalog.
-          PREV=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          mkdir -p out
+          if ! ls out/*.hspack >/dev/null 2>&1; then
+            echo "No region built; nothing to publish." >&2
+            exit 1
+          fi
+          # The newest complete release (one with an index), even if a broken one is newer.
+          PREV=$(gh api "repos/${{ github.repository }}/releases?per_page=30" \
+            --jq '[.[] | select(.tag_name | startswith("regions-")) | select(any(.assets[]; .name == "index.json"))][0].tag_name // empty')
+          # Regions that failed to build keep their entry, still pointing at the pack in the
+          # release that has it, so a failed download (or a run with "only") doesn't drop them.
           if [ -n "$PREV" ] && gh release download "$PREV" -p index.json -D prev; then
             for region in $(jq -r '.regions[].region' prev/index.json); do
-              if [ ! -f "out/$region.hspack" ] && gh release download "$PREV" -p "$region.hspack" -D out; then
-                jq ".regions[] | select(.region == \"$region\") | del(.url)" prev/index.json > "out/$region.json"
+              if [ ! -f "out/$region.hspack" ]; then
+                jq ".regions[] | select(.region == \"$region\")" prev/index.json > "out/$region.json"
                 echo "kept $region from $PREV"
               fi
             done
           fi
           python3 build_all.py index out "https://github.com/${{ github.repository }}/releases/download/$TAG"
-          gh release create "$TAG" --latest --title "Region packs $(date -u +%Y-%m-%d)" \
+          # Not the latest until every file is up, so the app never sees a half-made release.
+          gh release create "$TAG" --latest=false --title "Region packs $(date -u +%Y-%m-%d)" \
             --notes "Map data © OpenStreetMap contributors, ODbL 1.0. Built from Geofabrik extracts."
-          # Uploaded in groups; a release holds up to 1000 files.
-          ls out/*.hspack | xargs -n 50 gh release upload "$TAG"
-          gh release upload "$TAG" out/index.json
-          # Keep the two newest releases.
-          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^regions-' | tail -n +3 | \
-            xargs -r -I{} gh release delete {} --yes --cleanup-tag
+          # Uploaded in groups, pausing between them for GitHub's rate limits.
+          ls out/*.hspack | xargs -n 25 sh -c 'gh release upload "$TAG" "$@" --clobber || { sleep 120; gh release upload "$TAG" "$@" --clobber; }; sleep 10' _
+          gh release upload "$TAG" out/index.json --clobber
+          gh release edit "$TAG" --latest
+          # Delete older releases, except ones the new index still points into.
+          used=$(jq -r '.regions[].url' out/index.json | sed -E 's#.*/releases/download/([^/]+)/.*#\1#' | sort -u)
+          gh release list --limit 100 --json tagName --jq '.[].tagName' | grep '^regions-' | while read -r tag; do
+            if [ "$tag" != "$TAG" ] && ! echo "$used" | grep -qx "$tag"; then
+              gh release delete "$tag" --yes --cleanup-tag
+            fi
+          done
